@@ -1,0 +1,12 @@
+<Project>
+  <!--
+    Where the Nodecraft repository is: by default a checkout next to this one (../nodecraft). Set NodecraftRoot to
+    use another, e.g. `dotnet build -p:NodecraftRoot=C:\src\nodecraft` or an environment variable of that name.
+    The plugins build the way Nodecraft builds them: no central package versions.
+  -->
+  <PropertyGroup>
+    <NodecraftRoot Condition="'$(NodecraftRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\nodecraft'))</NodecraftRoot>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <ImportDirectoryPackagesProps>false</ImportDirectoryPackagesProps>
+  </PropertyGroup>
+</Project>

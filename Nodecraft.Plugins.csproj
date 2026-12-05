@@ -1,0 +1,74 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    For IDEs only (Rider, Visual Studio, VS Code): puts every plugin (*/*.cs) in one project that references
+    Nodecraft.Abstractions and the node source generator from the Nodecraft repository (see Directory.Build.props),
+    so the editor resolves their imports, generated ports and NuGet packages. Nodecraft doesn't use this project:
+    it builds each plugin on its own. `dotnet build` here checks that every plugin compiles.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Lets the '#:package', '#:tool' and '#:property' lines at the top of each plugin compile. -->
+    <Features>$(Features);FileBasedProgram</Features>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="*\*.cs" Exclude="bin\**;obj\**" />
+    <None Include="*\README.md;README.md" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(NodecraftRoot)\src\Nodecraft.Abstractions\Nodecraft.Abstractions.csproj" />
+    <ProjectReference Include="$(NodecraftRoot)\src\Nodecraft.Abstractions.Generators\Nodecraft.Abstractions.Generators.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <Target Name="CheckNodecraftRoot" BeforeTargets="CollectPackageReferences;ResolveProjectReferences">
+    <Error Condition="!Exists('$(NodecraftRoot)\src\Nodecraft.Abstractions\Nodecraft.Abstractions.csproj')"
+           Text="Couldn't find the Nodecraft repository at $(NodecraftRoot). Clone it next to this one, or set NodecraftRoot (see Directory.Build.props)." />
+  </Target>
+
+  <!-- The plugins' '#:package Id@Version' lines become package references (the SDK's own line is the project reference above). -->
+  <UsingTask TaskName="ReadPluginPackages" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Packages ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var found = new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.OrdinalIgnoreCase);
+        foreach (var file in Files)
+        {
+            foreach (var raw in System.IO.File.ReadLines(file.ItemSpec))
+            {
+                var line = raw.Trim();
+                if (!line.StartsWith("#:package ")) continue;
+                var spec = line.Substring("#:package ".Length).Trim();
+                var at = spec.IndexOf('@');
+                if (at <= 0) continue;
+                var id = spec.Substring(0, at).Trim();
+                if (!string.Equals(id, "Nodecraft.Abstractions", System.StringComparison.OrdinalIgnoreCase)) found[id] = spec.Substring(at + 1).Trim();
+            }
+        }
+        Packages = found.Select(p => { var item = new Microsoft.Build.Utilities.TaskItem(p.Key); item.SetMetadata("Version", p.Value); return (Microsoft.Build.Framework.ITaskItem)item; }).ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="AddPluginPackages" BeforeTargets="CollectPackageReferences">
+    <ReadPluginPackages Files="@(Compile)">
+      <Output TaskParameter="Packages" ItemName="_PluginPackage" />
+    </ReadPluginPackages>
+    <ItemGroup>
+      <PackageReference Include="@(_PluginPackage)" />
+    </ItemGroup>
+  </Target>
+
+</Project>
