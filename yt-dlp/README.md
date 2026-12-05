@@ -10,7 +10,7 @@ Downloads video and audio from YouTube and the other sites [yt-dlp](https://gith
   - **Playlists:** *Whole playlist* downloads them, optionally only some *Playlist items*. *Skip already downloaded* keeps an archive file in the folder, so a scheduled run only fetches new videos.
   - Also has *Subtitles*, *Embed metadata*, *Embed thumbnail*, *Safe file names*, *Rate limit*, *Proxy*, *Extra arguments* (one yt-dlp option per line) and *Timeout*. Progress is logged at 25, 50 and 75 percent.
 - **Video Info** returns a video's or playlist's details without downloading it: title, uploader, duration, upload date, view count and so on. The large format, thumbnail and subtitle lists are left out unless you turn on *Include formats*.
-- **Sign-in:** for members-only, age-restricted or private videos, add a *yt-dlp cookies* credential with a signed-in browser's cookies in `cookies.txt` format.
+- **Sign-in:** for members-only, age-restricted or private videos, add a *yt-dlp cookies* credential with a signed-in browser's cookies in `cookies.txt` format (a JSON export from Cookie-Editor or EditThisCookie works too).
 - **Updating:** YouTube changes often, and an old yt-dlp stops working. To update, change the yt-dlp lines' version, URLs and hashes (from the release's `SHA2-256SUMS`) and approve again. *yt-dlp path* and *ffmpeg path* use copies of your own instead.
 
 Platforms: Windows (x64, Arm64), Linux (x64, Arm64; glibc and musl for yt-dlp) and macOS. ffmpeg has no pinned macOS build: there, set *ffmpeg path* or install ffmpeg on the PATH.

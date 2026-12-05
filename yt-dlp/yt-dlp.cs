@@ -24,13 +24,14 @@
 #:tool deno@2.9.8 osx-x64 https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-apple-darwin.zip sha256:4b2f5edd2639b7470f034238b321d7002d8dfb4726d8558f52c17afac370eb2c deno
 #:tool deno@2.9.8 osx-arm64 https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip sha256:9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e deno
 #:property Title=yt-dlp Video Downloader
-#:property Version=0.2.2
+#:property Version=0.2.3
 #:property Description=Downloads video and audio, and reads video details, with yt-dlp.
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Nodecraft.Abstractions;
 using Microsoft.Extensions.Logging;
 
@@ -75,7 +76,7 @@ public enum YtDlpQuality
 public sealed class YtDlpCookies
 {
     [CredentialField("Cookies", Required = true, Secret = true, Multiline = true,
-        Description = "The contents of a cookies.txt file (starts with '# Netscape HTTP Cookie File').")]
+        Description = "The contents of a cookies.txt file (starts with '# Netscape HTTP Cookie File'). A JSON export from Cookie-Editor or EditThisCookie works too.")]
     public string? Cookies { get; init; }
 }
 
@@ -791,13 +792,116 @@ internal static class YtDlp
                 options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
             }
 
-            using (var writer = new StreamWriter(path, Encoding.UTF8, options))
+            // No byte order mark: yt-dlp would read the header line as a broken cookie and drop it, then refuse the file.
+            using (var writer = new StreamWriter(path, new UTF8Encoding(false), options))
             {
-                writer.Write(cookies.ReplaceLineEndings("\n").Trim() + "\n");
+                writer.Write(ToNetscape(cookies));
             }
 
             return new CookieFile(path);
         }
+
+        private const string Header = "# Netscape HTTP Cookie File";
+
+        /// <summary>
+        /// The credential as a Netscape cookies file. Accepts what cookie exporters produce: a cookies.txt (with or
+        /// without its header line or byte order mark, or with its tabs turned into spaces by copying), or a JSON list of
+        /// cookies (Cookie-Editor, EditThisCookie).
+        /// </summary>
+        public static string ToNetscape(string cookies)
+        {
+            var text = cookies.Replace("﻿", "").ReplaceLineEndings("\n").Trim();
+            if (text.StartsWith('[') || text.StartsWith('{'))
+            {
+                return FromJson(text);
+            }
+
+            var lines = new List<string> { Header };
+            foreach (var raw in text.Split('\n'))
+            {
+                var line = raw.Trim();
+                if (line.Length == 0 || Regex.IsMatch(line, "^#( Netscape)? HTTP Cookie File", RegexOptions.IgnoreCase))
+                {
+                    continue;
+                }
+
+                if (line.StartsWith('#') && !line.StartsWith("#HttpOnly_", StringComparison.Ordinal))
+                {
+                    lines.Add(line);
+                    continue;
+                }
+
+                var fields = line.Split('\t');
+                if (fields.Length != 7)
+                {
+                    // Copied out of a page or terminal, the tabs often became spaces. The value is last and may be empty.
+                    var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    fields = parts.Length switch
+                    {
+                        >= 7 => [.. parts[..6], string.Join(' ', parts[6..])],
+                        6 => [.. parts, ""],
+                        _ => throw new NodeExecutionException(
+                            "The yt-dlp cookies credential isn't a cookies.txt file: a line doesn't have the 7 tab-separated fields "
+                            + "(domain, subdomains, path, secure, expiry, name, value). Export the cookies again in Netscape/cookies.txt format.") { Port = "cookies" },
+                    };
+                }
+
+                lines.Add(string.Join('\t', fields));
+            }
+
+            return string.Join('\n', lines) + "\n";
+        }
+
+        private static string FromJson(string text)
+        {
+            JsonNode? parsed;
+            try
+            {
+                parsed = JsonNode.Parse(text);
+            }
+            catch (JsonException e)
+            {
+                throw new NodeExecutionException($"The yt-dlp cookies credential looks like JSON but isn't valid: {e.Message}") { Port = "cookies" };
+            }
+
+            var list = parsed as JsonArray ?? (parsed?["cookies"] as JsonArray)
+                ?? throw new NodeExecutionException("The yt-dlp cookies credential is JSON but not a list of cookies. Export them in Netscape/cookies.txt format.") { Port = "cookies" };
+
+            var lines = new List<string> { Header };
+            foreach (var cookie in list.OfType<JsonObject>())
+            {
+                var domain = Text(cookie["domain"]);
+                var name = Text(cookie["name"]);
+                if (domain is null || name is null)
+                {
+                    continue;
+                }
+
+                var hostOnly = cookie["hostOnly"] is JsonValue h && h.TryGetValue<bool>(out var only) ? only : !domain.StartsWith('.');
+                var secure = cookie["secure"] is JsonValue s && s.TryGetValue<bool>(out var isSecure) && isSecure;
+                var httpOnly = cookie["httpOnly"] is JsonValue ho && ho.TryGetValue<bool>(out var isHttpOnly) && isHttpOnly;
+                var expires = cookie["expirationDate"] ?? cookie["expires"] ?? cookie["expiry"];
+                var expiry = expires is JsonValue e && e.TryGetValue<double>(out var seconds) && seconds > 0 ? (long)seconds : 0;
+                if (!hostOnly && !domain.StartsWith('.'))
+                {
+                    domain = "." + domain;
+                }
+
+                lines.Add(string.Join('\t',
+                    (httpOnly ? "#HttpOnly_" : "") + domain, hostOnly ? "FALSE" : "TRUE", Text(cookie["path"]) ?? "/",
+                    secure ? "TRUE" : "FALSE", expiry.ToString(CultureInfo.InvariantCulture), name, Text(cookie["value"]) ?? ""));
+            }
+
+            if (lines.Count == 1)
+            {
+                throw new NodeExecutionException("The yt-dlp cookies credential's JSON has no cookies with a domain and name.") { Port = "cookies" };
+            }
+
+            return string.Join('\n', lines) + "\n";
+        }
+
+        private static string? Text(JsonNode? node) =>
+            node is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrEmpty(s) ? s : null;
 
         public void Dispose()
         {
