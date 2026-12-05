@@ -2,6 +2,7 @@
 // It needs no NuGet packages beyond the SDK. To change it, edit and save: the server rebuilds it in the
 // background, and a restart loads the new build.
 #:package Nodecraft.Abstractions@0.1.0
+#:property Title=Write File
 #:property Version=0.1.1
 #:property Description=Writes data to a file on the server's filesystem.
 using System.Diagnostics;

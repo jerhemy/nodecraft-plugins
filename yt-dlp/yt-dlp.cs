@@ -23,7 +23,8 @@
 #:tool deno@2.9.8 linux-arm64 https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-unknown-linux-gnu.zip sha256:d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905 deno
 #:tool deno@2.9.8 osx-x64 https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-apple-darwin.zip sha256:4b2f5edd2639b7470f034238b321d7002d8dfb4726d8558f52c17afac370eb2c deno
 #:tool deno@2.9.8 osx-arm64 https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip sha256:9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e deno
-#:property Version=0.2.1
+#:property Title=yt-dlp Video Downloader
+#:property Version=0.2.2
 #:property Description=Downloads video and audio, and reads video details, with yt-dlp.
 using System.Diagnostics;
 using System.Globalization;
@@ -41,7 +42,7 @@ public enum YtDlpQuality
     /// <summary>The best video and audio, merged (needs ffmpeg for most sites).</summary>
     Best,
 
-    /// <summary>The best MP4 video with M4A audio, merged into an .mp4 file.</summary>
+    /// <summary>An .mp4 that plays everywhere: H.264 video and AAC audio where the site has them, even at a lower resolution than its AV1 or VP9 streams.</summary>
     Mp4,
 
     /// <summary>The best video up to 1080p.</summary>
@@ -185,7 +186,9 @@ public sealed partial class YtDlpDownloadNode : NodeBase
         using var cookies = YtDlp.CookieFile.Create(Cookies?.Cookies);
         var args = new List<string>
         {
-            "--newline", "--progress", "--no-simulate",
+            // --force-overwrites: a file left by an earlier run with other settings (say, Best before Mp4) is replaced,
+            // not kept as "already downloaded". 'Skip already downloaded' (the archive) is the way to skip videos.
+            "--newline", "--progress", "--no-simulate", "--force-overwrites",
             "--progress-template", "download:" + ProgressMarker
                 + "%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(info.id)s",
             "--print", "after_move:" + FileMarker
@@ -282,7 +285,8 @@ public sealed partial class YtDlpDownloadNode : NodeBase
 
     private IEnumerable<string> QualityArguments() => Quality switch
     {
-        YtDlpQuality.Mp4 => ["--format", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b", "--merge-output-format", "mp4"],
+        // H.264 first: sites like Facebook and YouTube serve their best .mp4 streams as AV1, which many players can't decode.
+        YtDlpQuality.Mp4 => ["--format", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b", "--format-sort", "vcodec:h264,res,acodec:aac", "--merge-output-format", "mp4"],
         YtDlpQuality.Max1080p => ["--format-sort", "res:1080"],
         YtDlpQuality.Max720p => ["--format-sort", "res:720"],
         YtDlpQuality.Max480p => ["--format-sort", "res:480"],

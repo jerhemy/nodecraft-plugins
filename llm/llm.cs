@@ -2,6 +2,7 @@
 // It needs no NuGet packages beyond the SDK. Works with any OpenAI-compatible chat completions API:
 // OpenAI, Azure OpenAI (v1 endpoint), OpenRouter, Groq, Together, Mistral, Ollama, LM Studio, vLLM, llama.cpp…
 #:package Nodecraft.Abstractions@0.1.0
+#:property Title=LLM Chat
 #:property Version=0.1.0
 #:property Description=Calls an OpenAI-compatible chat completions endpoint.
 using System.Diagnostics;

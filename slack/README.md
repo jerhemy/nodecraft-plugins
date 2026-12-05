@@ -9,7 +9,7 @@ Starts a workflow for each message posted in a Slack channel, and posts replies 
 At [api.slack.com/apps](https://api.slack.com/apps), choose *Create New App → From scratch*, then:
 
 1. **Socket Mode:** turn it on and create an app-level token with the `connections:write` scope (`xapp-…`).
-2. **OAuth & Permissions → Bot Token Scopes:** `chat:write`, `channels:history`, `groups:history`, `app_mentions:read`. Add `channels:read` and `groups:read` to use channel names instead of IDs. Install the app to the workspace and copy the bot token (`xoxb-…`).
+2. **OAuth & Permissions → Bot Token Scopes:** `chat:write`, `files:write` (to attach files), `channels:history`, `groups:history`, `app_mentions:read`. Add `channels:read` and `groups:read` to use channel names instead of IDs. Install the app to the workspace and copy the bot token (`xoxb-…`).
 3. **Event Subscriptions:** turn them on and subscribe to the bot events `message.channels`, `message.groups` and `app_mention`.
 4. **Invite the app** to each channel: `/invite @your-app`.
 
@@ -30,11 +30,12 @@ Slack expects every event to be acknowledged within 3 seconds; the trigger does 
 
 ## Slack Send Message
 
-Posts `chat.postMessage` with the bot token and returns `{ channel, ts, threadTs, text, permalink }`.
+Posts `chat.postMessage` with the bot token, or uploads files, and returns `{ channel, ts, threadTs, text, permalink, files }`. `ts` is empty when the message went out with files.
 
 - **Channel, Text, Thread** are inputs. To reply to the message that started the run, set *Channel* to `{{ $('Slack Message').item.json.channel }}` and *Thread* to `{{ $('Slack Message').item.json.threadTs }}`. Leave *Thread* empty to post in the channel.
-- **Blocks:** optional Block Kit blocks; *Text* is then the notification text.
-- Also has *Also send to channel* (for thread replies) and *Unfurl links*.
+- **Files:** attaches files from the machine Nodecraft runs on (in Docker, the container: Download Video saves to `/data/downloads`). Takes a path, a list of paths, objects with a `path`, or a result that holds `files`. So you can wire Download Video's *Result* straight into *Files* (or use `{{ $json.files }}`) to attach everything it downloaded. *Text* then goes with the files as their comment, in the thread when *Thread* is set. Needs the `files:write` scope. Large files can take a while; *Upload timeout* (30 minutes by default) caps it. Slack allows files up to 1 GB.
+- **Blocks:** optional Block Kit blocks; *Text* is then the notification text. With files, the blocks message is posted first and the files follow it.
+- Also has *Also send to channel* (for thread replies without files) and *Unfurl links*.
 - `not_in_channel` and missing scopes fail with a message that says what to fix. Rate limits are retried.
 
 ## Example: answer questions with an LLM

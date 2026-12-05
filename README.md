@@ -7,7 +7,7 @@ Plugins for [Nodecraft](https://github.com/jerhemy/nodecraft). Each folder is on
 | [file-read](file-read) | Read File | nothing |
 | [file-write](file-write) | Write File | nothing |
 | [llm](llm) | LLM Chat (OpenAI-compatible endpoints) | nothing |
-| [slack](slack) | Slack Message (trigger), Slack Send Message | nothing |
+| [slack](slack) | Slack Message (trigger), Slack Send Message (with files) | nothing |
 | [ssh](ssh) | SSH Command | NuGet: SSH.NET |
 | [yt-dlp](yt-dlp) | Download Video, Video Info | programs: yt-dlp, ffmpeg, Deno |
 
@@ -27,7 +27,7 @@ You can also copy a `.cs` file into the plugins folder by hand.
   README.md     shown in Browse; its first paragraph is the plugin's summary
 ```
 
-Browse finds every top-level folder with one `.cs` file (or one named after the folder). Folders starting with `.` are skipped. Keep the `#:property Version=` and `#:property Description=` lines current: Browse shows them.
+Browse finds every top-level folder with one `.cs` file (or one named after the folder). Folders starting with `.` are skipped. Give each plugin a `#:property Title=` line, the readable name Nodecraft lists it by (such as `SSH Command`), and keep its `#:property Version=` and `#:property Description=` lines current: Browse shows them. The file name is the plugin's id, so don't rename it once people have installed it.
 
 ## Developing
 

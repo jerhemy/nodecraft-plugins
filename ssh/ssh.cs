@@ -3,6 +3,7 @@
 // rebuilds it in the background, and a restart loads the new build.
 #:package Nodecraft.Abstractions@0.1.0
 #:package SSH.NET@2026.0.0
+#:property Title=SSH Command
 #:property Version=0.1.0
 #:property Description=Runs shell commands on remote machines over SSH.
 using System.Diagnostics;

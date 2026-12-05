@@ -1,6 +1,7 @@
 // Nodecraft plugin: Read File. The server builds this file itself (a .NET 10 file-based app) and loads it.
 // It needs no NuGet packages beyond the SDK. The counterpart of Write File (file-write.cs).
 #:package Nodecraft.Abstractions@0.1.0
+#:property Title=Read File
 #:property Version=0.1.1
 #:property Description=Reads files from the server's filesystem as text, JSON, lines or base64.
 using System.Text;
