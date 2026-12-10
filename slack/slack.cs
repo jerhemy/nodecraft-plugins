@@ -8,10 +8,12 @@
 //      and channels:read + groups:read to use channel names instead of IDs. Install the app, copy the bot token (xoxb-…).
 //   3. Event Subscriptions: turn them on and subscribe to the bot events message.channels, message.groups, app_mention.
 //   4. Invite the app to the channel: /invite @your-app.
+// To post as yourself (Slack Post as Me), add User Token Scopes instead: chat:write, files:write, channels:read, groups:read, im:write;
+// reinstall, and copy the User OAuth Token (xoxp-…) into a Slack user token credential. That needs no bot, Socket Mode or invites.
 #:package Nodecraft.Abstractions@0.1.0
 #:property Title=Slack
-#:property Version=0.2.2
-#:property Description=Starts workflows from Slack messages (Socket Mode) and posts replies, with files.
+#:property Version=0.3.0
+#:property Description=Starts workflows from Slack messages (Socket Mode) and posts replies, with files, as the app or as you.
 using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Text;
@@ -391,12 +393,6 @@ public sealed record SlackPostedMessage(string Channel, string Ts, string? Threa
       Description = "Posts a message to a Slack channel, or as a reply in a thread, optionally with files attached.")]
 public sealed partial class SlackSendMessageNode(HttpClient http) : NodeBase
 {
-    // Uploads can be large and slow; the shared client times out after 100 s, so they get their own.
-    private static readonly HttpClient UploadClient = new(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
-    {
-        Timeout = Timeout.InfiniteTimeSpan,
-    };
-
     [Input("Channel", Required = true, Description = "Channel ID, e.g. {{ $('Slack Message').item.json.channel }}.")]
     public partial string Channel { get; set; }
 
@@ -428,50 +424,129 @@ public sealed partial class SlackSendMessageNode(HttpClient http) : NodeBase
     [Output("Message")]
     public partial SlackPostedMessage Message { get; set; }
 
+    public override async ValueTask ExecuteAsync(INodeContext context, CancellationToken cancellationToken) =>
+        Message = await new SlackSender(http, App.BotToken!, SlackTokenKind.Bot).SendAsync(
+            new SlackSendRequest(Channel, Text, ThreadTs, Files, Blocks, ReplyBroadcast, UnfurlLinks, UploadTimeoutMinutes),
+            context, cancellationToken);
+}
+
+[CredentialType("slack.user", "Slack user token",
+    Description = "A Slack user token (xoxp-…). Messages sent with it are posted as you, not as an app.")]
+public sealed class SlackUser
+{
+    [CredentialField("User token", Secret = true, Required = true,
+        Description = "xoxp-… from OAuth & Permissions → User OAuth Token. Needs the user scope chat:write; files:write to attach files; "
+            + "channels:read and groups:read to use channel names; im:write to message people by user ID.")]
+    public string? UserToken { get; init; }
+}
+
+[Node("slack.post-as-me", "Slack Post as Me", Category = "Chat/Slack", Icon = "send",
+      Description = "Posts a message as you, with your own Slack user token: in a channel, a thread or a direct message, optionally with files.")]
+public sealed partial class SlackPostAsMeNode(HttpClient http) : NodeBase
+{
+    [Input("Channel", Required = true,
+        Description = "A channel ID (C0123…), a channel name (#general), or a person's user ID (U0123…) to send them a direct message.")]
+    public partial string Channel { get; set; }
+
+    [Input("Text", Description = "The message. Slack mrkdwn: *bold*, _italic_, `code`, <https://url|link>. Required unless files are attached."),
+     Editor(EditorKind.Multiline)]
+    public partial string? Text { get; set; }
+
+    [Input("Thread", Description = "Reply in this thread: the ts of its first message. Empty posts to the channel.")]
+    public partial string? ThreadTs { get; set; }
+
+    [Input("Files", Description = "Files to attach, from this computer (or the container): a path, a list of paths, objects with a path, or a result holding files. Needs the files:write user scope.")]
+    public partial JsonNode? Files { get; set; }
+
+    [Input("Blocks", Description = "Optional Block Kit blocks; Text is then the notification fallback. Not sent with files.")]
+    public partial JsonArray? Blocks { get; set; }
+
+    [Parameter("Also send to channel", Description = "Show a thread reply in the channel as well. Not available with files.")]
+    public bool ReplyBroadcast { get; set; }
+
+    [Parameter("Unfurl links")]
+    public bool UnfurlLinks { get; set; } = true;
+
+    [Parameter("Upload timeout (minutes)", Description = "How long uploading all the files may take.")]
+    public int UploadTimeoutMinutes { get; set; } = 30;
+
+    [Credential("slack.user", Required = true)]
+    public SlackUser User { get; set; } = null!;
+
+    [Output("Message")]
+    public partial SlackPostedMessage Message { get; set; }
+
     public override async ValueTask ExecuteAsync(INodeContext context, CancellationToken cancellationToken)
     {
-        var api = new SlackApi(http, App.BotToken!);
-        var channel = Channel.Trim();
-        var thread = string.IsNullOrWhiteSpace(ThreadTs) ? null : ThreadTs.Trim();
-        var paths = FilePaths(Files);
-        if (paths.Count == 0 && string.IsNullOrWhiteSpace(Text))
+        var token = User.UserToken?.Trim() ?? "";
+        if (!token.StartsWith("xoxp-", StringComparison.Ordinal))
+        {
+            throw new NodeExecutionException(token.StartsWith("xoxb-", StringComparison.Ordinal)
+                ? "The Slack user token credential holds a bot token (xoxb-…). Use the User OAuth Token (xoxp-…) from OAuth & Permissions, or use Slack Send Message to post as the app."
+                : "The Slack user token credential needs a user token that starts with xoxp-.");
+        }
+
+        Message = await new SlackSender(http, token, SlackTokenKind.User).SendAsync(
+            new SlackSendRequest(Channel, Text, ThreadTs, Files, Blocks, ReplyBroadcast, UnfurlLinks, UploadTimeoutMinutes),
+            context, cancellationToken);
+    }
+}
+
+internal enum SlackTokenKind
+{
+    Bot,
+    User,
+}
+
+internal sealed record SlackSendRequest(string Channel, string? Text, string? ThreadTs, JsonNode? Files, JsonArray? Blocks,
+    bool ReplyBroadcast, bool UnfurlLinks, int UploadTimeoutMinutes);
+
+/// <summary>Posts messages and files with a bot token (as the app) or a user token (as the person who owns it).</summary>
+internal sealed class SlackSender(HttpClient http, string token, SlackTokenKind kind)
+{
+    // Uploads can be large and slow; the shared client times out after 100 s, so they get their own.
+    private static readonly HttpClient UploadClient = new(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+
+    private readonly SlackApi api = new(http, token);
+
+    public async Task<SlackPostedMessage> SendAsync(SlackSendRequest r, INodeContext context, CancellationToken cancellationToken)
+    {
+        var thread = string.IsNullOrWhiteSpace(r.ThreadTs) ? null : r.ThreadTs.Trim();
+        var paths = FilePaths(r.Files);
+        if (paths.Count == 0 && string.IsNullOrWhiteSpace(r.Text))
         {
             throw new NodeExecutionException("Set Text, or attach files.") { Port = "text" };
         }
 
+        var scope = paths.Count > 0 ? "files:write" : "chat:write";
         try
         {
-            if (paths.Count == 0 || Blocks is { Count: > 0 })
+            var channel = await ResolveChannelAsync(r.Channel.Trim(), cancellationToken);
+            if (paths.Count == 0 || r.Blocks is { Count: > 0 })
             {
                 // A normal message; with blocks and files, the files follow it in the same thread.
-                var posted = await PostAsync(api, channel, thread, context, cancellationToken);
+                var posted = await PostAsync(r, channel, thread, context, cancellationToken);
                 if (paths.Count == 0)
                 {
-                    Message = posted;
-                    return;
+                    return posted;
                 }
 
-                var files = await UploadAsync(api, paths, channel, thread, comment: null, context, cancellationToken);
-                Message = posted with { Files = files };
-                return;
+                var files = await UploadAsync(r, paths, channel, thread, comment: null, context, cancellationToken);
+                return posted with { Files = files };
             }
 
-            var uploaded = await UploadAsync(api, paths, channel, thread, Text, context, cancellationToken);
-            Message = new SlackPostedMessage(channel, "", thread, Text ?? "", uploaded[0].Permalink ?? "", uploaded);
+            var uploaded = await UploadAsync(r, paths, channel, thread, r.Text, context, cancellationToken);
+            return new SlackPostedMessage(channel, "", thread, r.Text ?? "", uploaded[0].Permalink ?? "", uploaded);
         }
         catch (SlackApiException e)
         {
-            throw new NodeExecutionException(e.Error switch
+            throw new NodeExecutionException(Explain(e, r, scope), e)
             {
-                "not_in_channel" => "The app isn't in that channel. Invite it with /invite @your-app.",
-                "channel_not_found" => $"Slack has no channel '{Channel}' that the app can see. Use the channel's ID.",
-                "missing_scope" => $"The bot token is missing the {e.Needed ?? (paths.Count > 0 ? "files:write" : "chat:write")} scope"
-                    + (e.Provided is null ? "" : $" (it has: {e.Provided})")
-                    + ". Add it under OAuth & Permissions → Bot Token Scopes, click Reinstall to Workspace, and if the bot token changed, update the Slack app credential.",
-                "invalid_thread_ts" or "thread_not_found" => $"'{ThreadTs}' isn't a message ts in that channel.",
-                _ => e.Message,
-            }, e)
-            { Retryable = e.Error is "ratelimited" or "internal_error" or "fatal_error" or "service_unavailable" };
+                Retryable = e.Error is "ratelimited" or "internal_error" or "fatal_error" or "service_unavailable",
+            };
         }
         catch (HttpRequestException e)
         {
@@ -479,38 +554,114 @@ public sealed partial class SlackSendMessageNode(HttpClient http) : NodeBase
         }
     }
 
-    private async Task<SlackPostedMessage> PostAsync(SlackApi api, string channel, string? thread, INodeContext context, CancellationToken cancellationToken)
+    private string Explain(SlackApiException e, SlackSendRequest r, string scope)
+    {
+        var user = kind == SlackTokenKind.User;
+        return e.Error switch
+        {
+            "not_in_channel" => user
+                ? "You aren't a member of that channel. Join it in Slack first."
+                : "The app isn't in that channel. Invite it with /invite @your-app.",
+            "channel_not_found" => user
+                ? $"Slack has no channel '{r.Channel}' that you can see. Use the channel's ID, or check that you're in it."
+                : $"Slack has no channel '{r.Channel}' that the app can see. Use the channel's ID.",
+            "user_not_found" => $"Slack has no person with the ID '{r.Channel}'.",
+            "missing_scope" => user
+                ? $"The user token is missing the {e.Needed ?? scope} scope"
+                    + (e.Provided is null ? "" : $" (it has: {e.Provided})")
+                    + ". Add it under OAuth & Permissions → User Token Scopes, click Reinstall to Workspace, and update the Slack user token credential with the new xoxp- token."
+                : $"The bot token is missing the {e.Needed ?? scope} scope"
+                    + (e.Provided is null ? "" : $" (it has: {e.Provided})")
+                    + ". Add it under OAuth & Permissions → Bot Token Scopes, click Reinstall to Workspace, and if the bot token changed, update the Slack app credential.",
+            "not_allowed_token_type" => user
+                ? "Slack doesn't accept this token here. The credential needs the User OAuth Token (xoxp-…)."
+                : "Slack doesn't accept this token here. The Slack app credential needs the Bot User OAuth Token (xoxb-…).",
+            "invalid_auth" or "token_revoked" or "token_expired" or "account_inactive" => user
+                ? $"Slack refused the user token ({e.Error}). Reinstall the app to get a new xoxp- token and update the credential."
+                : $"Slack refused the bot token ({e.Error}). Check the Slack app credential.",
+            "invalid_thread_ts" or "thread_not_found" => $"'{r.ThreadTs}' isn't a message ts in that channel.",
+            "restricted_action" or "is_archived" => $"Slack won't let you post there ({e.Error}).",
+            _ => e.Message,
+        };
+    }
+
+    // Bot tokens pass the channel through as before. User tokens also take #names (conversations.list)
+    // and user IDs (conversations.open, which gives the direct message channel with that person).
+    private async Task<string> ResolveChannelAsync(string channel, CancellationToken cancellationToken)
+    {
+        if (kind != SlackTokenKind.User || LooksLikeId(channel, 'C', 'G', 'D'))
+        {
+            return channel;
+        }
+
+        if (LooksLikeId(channel.TrimStart('@'), 'U', 'W'))
+        {
+            var opened = await api.CallAsync("conversations.open", new JsonObject { ["users"] = channel.TrimStart('@') }, cancellationToken);
+            return opened["channel"]?["id"]?.GetValue<string>() ?? throw new SlackApiException("conversations.open", "channel_not_found");
+        }
+
+        var name = channel.TrimStart('#').ToLowerInvariant();
+        string? cursor = null;
+        do
+        {
+            var page = await api.CallAsync("conversations.list", new JsonObject
+            {
+                ["types"] = "public_channel,private_channel",
+                ["exclude_archived"] = true,
+                ["limit"] = 1000,
+                ["cursor"] = cursor,
+            }, cancellationToken);
+            foreach (var c in page["channels"]?.AsArray() ?? [])
+            {
+                if (c?["name"]?.GetValue<string>() == name && c["id"]?.GetValue<string>() is { } id)
+                {
+                    return id;
+                }
+            }
+
+            cursor = page["response_metadata"]?["next_cursor"]?.GetValue<string>();
+        }
+        while (!string.IsNullOrEmpty(cursor));
+
+        throw new SlackApiException("conversations.list", "channel_not_found");
+    }
+
+    private static bool LooksLikeId(string value, params char[] prefixes) =>
+        value.Length >= 9 && prefixes.Contains(value[0]) && value.All(ch => char.IsAsciiLetterUpper(ch) || char.IsAsciiDigit(ch));
+
+    private async Task<SlackPostedMessage> PostAsync(SlackSendRequest r, string channel, string? thread, INodeContext context, CancellationToken cancellationToken)
     {
         var body = new JsonObject
         {
             ["channel"] = channel,
-            ["text"] = Text ?? "",
-            ["unfurl_links"] = UnfurlLinks,
+            ["text"] = r.Text ?? "",
+            ["unfurl_links"] = r.UnfurlLinks,
         };
         if (thread is not null)
         {
             body["thread_ts"] = thread;
-            body["reply_broadcast"] = ReplyBroadcast;
+            body["reply_broadcast"] = r.ReplyBroadcast;
         }
 
-        if (Blocks is { Count: > 0 })
+        if (r.Blocks is { Count: > 0 })
         {
-            body["blocks"] = Blocks.DeepClone();
+            body["blocks"] = r.Blocks.DeepClone();
         }
 
         var result = await api.CallAsync("chat.postMessage", body, cancellationToken);
         var ts = result["ts"]?.GetValue<string>() ?? "";
         var posted = result["channel"]?.GetValue<string>() ?? channel;
-        context.Logger.LogInformation("Posted {Ts} in {Channel}{Thread}", ts, posted, thread is null ? "" : $" (thread {thread})");
-        return new SlackPostedMessage(posted, ts, thread, Text ?? "", $"https://slack.com/archives/{posted}/p{ts.Replace(".", "")}", []);
+        context.Logger.LogInformation("Posted {Ts} in {Channel}{Thread}{As}", ts, posted, thread is null ? "" : $" (thread {thread})",
+            kind == SlackTokenKind.User ? " as you" : "");
+        return new SlackPostedMessage(posted, ts, thread, r.Text ?? "", $"https://slack.com/archives/{posted}/p{ts.Replace(".", "")}", []);
     }
 
     // Slack's upload flow: ask for an upload URL per file, send the bytes there, then share them all in one message.
-    private async Task<IReadOnlyList<SlackUploadedFile>> UploadAsync(SlackApi api, IReadOnlyList<string> paths, string channel, string? thread,
+    private async Task<IReadOnlyList<SlackUploadedFile>> UploadAsync(SlackSendRequest r, IReadOnlyList<string> paths, string channel, string? thread,
         string? comment, INodeContext context, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(Math.Clamp(UploadTimeoutMinutes, 1, 24 * 60)));
+        timeout.CancelAfter(TimeSpan.FromMinutes(Math.Clamp(r.UploadTimeoutMinutes, 1, 24 * 60)));
         var uploaded = new List<(string Id, string Name, long Bytes)>();
         try
         {
@@ -550,7 +701,7 @@ public sealed partial class SlackSendMessageNode(HttpClient http) : NodeBase
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new NodeExecutionException($"Uploading didn't finish within {UploadTimeoutMinutes} minutes.") { Retryable = true };
+            throw new NodeExecutionException($"Uploading didn't finish within {r.UploadTimeoutMinutes} minutes.") { Retryable = true };
         }
 
         var form = new Dictionary<string, string>

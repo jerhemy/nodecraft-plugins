@@ -7,7 +7,7 @@ Plugins for [Nodecraft](https://github.com/jerhemy/nodecraft). Each folder is on
 | [file-read](file-read) | Read File | nothing |
 | [file-write](file-write) | Write File | nothing |
 | [llm](llm) | LLM Chat (OpenAI-compatible endpoints) | nothing |
-| [slack](slack) | Slack Message (trigger), Slack Send Message (with files) | nothing |
+| [slack](slack) | Slack Message (trigger), Slack Send Message (with files), Slack Post as Me (user token) | nothing |
 | [ssh](ssh) | SSH Command | NuGet: SSH.NET |
 | [yt-dlp](yt-dlp) | Download Video, Video Info | programs: yt-dlp, ffmpeg, Deno |
 
